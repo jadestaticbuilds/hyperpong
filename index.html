@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>HYPERPONG — Stage 1 Cube Proof</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  html,body{width:100%;height:100%;overflow:hidden;background:#000}
+  body{font-family:"Avenir Next","Segoe UI",system-ui,-apple-system,sans-serif;color:#dff7ec;
+       padding-bottom:max(34px, calc(10px + env(safe-area-inset-bottom)))}
+  #game{position:fixed;inset:0;display:block;touch-action:none}
+  .overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+           background:rgba(0,0,0,.45);z-index:10;text-align:center;padding:24px}
+  .hidden{display:none!important}
+  h1{font-size:clamp(34px,9vw,58px);font-weight:200;letter-spacing:.35em;text-indent:.35em;color:#eafff5;
+     text-shadow:0 0 24px rgba(64,255,178,.55),0 0 60px rgba(64,255,178,.25)}
+  .sub{margin-top:10px;font-size:clamp(12px,3.4vw,15px);letter-spacing:.28em;text-indent:.28em;color:#8fd8bb;font-weight:300}
+  .btn{margin-top:18px;min-width:230px;padding:15px 30px;background:rgba(20,60,44,.35);color:#eafff5;
+       border:1px solid rgba(94,255,190,.65);border-radius:999px;font-size:17px;letter-spacing:.22em;text-indent:.22em;
+       font-weight:300;cursor:pointer;backdrop-filter:blur(4px);box-shadow:0 0 18px rgba(64,255,178,.18) inset,0 0 14px rgba(64,255,178,.12)}
+  .btn:active{background:rgba(64,255,178,.28)}
+  .note{margin-top:26px;max-width:340px;font-size:13px;line-height:1.55;color:#7fae9c;font-weight:300;letter-spacing:.04em}
+  #pauseBtn{position:fixed;top:calc(10px + env(safe-area-inset-top));right:14px;z-index:9;width:44px;height:44px;
+            background:rgba(10,30,22,.4);border:1px solid rgba(94,255,190,.35);border-radius:50%;color:#bff5dd;
+            font-size:16px;display:none;align-items:center;justify-content:center;cursor:pointer}
+  #endTitle{font-size:clamp(28px,8vw,44px);font-weight:200;letter-spacing:.3em;text-indent:.3em}
+  #endScore{margin-top:12px;font-size:20px;color:#8fd8bb;letter-spacing:.2em}
+  .mark{margin-top:34px;font-size:11px;letter-spacing:.3em;color:#4d7a67}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<button id="pauseBtn" aria-label="Pause">| |</button>
+
+<div class="overlay" id="menu">
+  <h1>HYPERPONG</h1>
+  <div class="sub">STAGE 1 &middot; CUBE PROOF</div>
+  <button class="btn" id="matchBtn">MATCH</button>
+  <button class="btn" id="practiceBtn">PRACTICE CUBE</button>
+  <div class="note">Drag anywhere to move your paddle.<br>
+  Your paddle's speed at the hit is the spin &mdash; flick it to bend the ball around the other paddle.<br>
+  First rally is flat. Then the cube opens.</div>
+  <div class="mark">JADE STATIC</div>
+</div>
+
+<div class="overlay hidden" id="endScreen">
+  <div id="endTitle">YOU WIN</div>
+  <div id="endScore">7 &mdash; 3</div>
+  <button class="btn" id="againBtn">PLAY AGAIN</button>
+  <button class="btn" id="menuBtn">MENU</button>
+</div>
+
+<div class="overlay hidden" id="pauseScreen">
+  <div id="endTitle">PAUSED</div>
+  <button class="btn" id="resumeBtn">RESUME</button>
+  <button class="btn" id="quitBtn">QUIT TO MENU</button>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   HYPERPONG — Stage 1 Cube Proof
+   D1 flat intro rally + D2 cube. Spec: HYPERPONG_SPEC.md
+   Physics: fixed 120 Hz substeps. Feel is George's to verify.
+   ============================================================ */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize); resize();
+
+/* ---------- tiny synth audio (no files) ---------- */
+let AC = null, depthOsc = null, depthGain = null;
+function audioInit(){
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    depthOsc = AC.createOscillator(); depthGain = AC.createGain();
+    depthOsc.type = 'sine'; depthOsc.frequency.value = 90; depthGain.gain.value = 0;
+    depthOsc.connect(depthGain); depthGain.connect(AC.destination); depthOsc.start();
+  } catch(e){ AC = null; }
+}
+function blip(freq, dur, vol, type, slideTo){
+  if (!AC) return;
+  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function thock(speed){ blip(190 + speed * 60, 0.09, 0.25, 'triangle', 70); }
+function tick(speed){ blip(700 + speed * 220, 0.03, 0.06, 'square'); }
+function scoreSound(good){ if (good){ blip(523,0.14,0.18,'sine'); setTimeout(()=>blip(784,0.2,0.18,'sine'),110); } else { blip(220,0.18,0.16,'sine',110); } }
+function buzz(ms){ if (navigator.vibrate) try{ navigator.vibrate(ms); }catch(e){} }
+
+/* ---------- game state ---------- */
+const S = {
+  mode: 'menu',           // menu | flat | extrude | cube | practice | over | paused
+  prevMode: 'cube',
+  scoreP: 0, scoreA: 0,
+  extrude: 0,             // 0 flat .. 1 full cube
+  banner: '', bannerT: 0,
+  time: 0,
+};
+const BALL_R = 0.055;
+const ball = { x:0, y:0, z:0.5, vx:0, vy:0, vz:0, curveX:0, curveY:0, speed:1.18, trail:[] };
+const padP = { x:0, y:0, vx:0, vy:0, w:0.56, h:0.56, ripple:0, rippleX:0, rippleY:0 };
+const padA = { x:0, y:0, vx:0, vy:0, w:0.56, h:0.56, ripple:0, errX:0, errY:0, retarget:0 };
+let serveTimer = 0, serveDir = 1, flatPad = 0, flatPadA = 0, flatBall = null;
+let flashFace = 0, flashGood = true;   // score light flood
+
+function showBanner(txt){ S.banner = txt; S.bannerT = 2.0; }
+
+/* ---------- serve / point flow ---------- */
+function serve(towardPlayer){
+  ball.x = 0; ball.y = 0; ball.z = 0.5;
+  ball.curveX = 0; ball.curveY = 0; ball.speed = 1.18; ball.trail.length = 0;
+  const ang = (Math.random() * 0.9 - 0.45);
+  const ang2 = (Math.random() * 0.7 - 0.35);
+  ball.vz = (towardPlayer ? -1 : 1) * ball.speed;
+  ball.vx = Math.sin(ang) * ball.speed * 0.55;
+  ball.vy = Math.sin(ang2) * ball.speed * 0.55;
+  antiStall();
+  serveTimer = 0.8; serveDir = towardPlayer ? -1 : 1;
+}
+function antiStall(){
+  // |vz| never below 28% of the z-scale speed budget (spec §7)
+  const minVz = 0.34;
+  if (Math.abs(ball.vz) < minVz) ball.vz = (ball.vz < 0 ? -1 : 1) * minVz;
+}
+function point(winner){ // 'P' or 'A'
+  if (S.mode === 'practice') { serve(Math.random() < 0.5); return; }
+  if (winner === 'P') S.scoreP++; else S.scoreA++;
+  scoreSound(winner === 'P'); buzz(winner === 'P' ? [12,40,12] : 45);
+  flashFace = 0.3; flashGood = (winner === 'P');
+  if (S.mode === 'flat'){
+    // first point scored in flat -> the cube opens
+    S.mode = 'extrude'; showBanner('CUBE');
+    return;
+  }
+  if (S.scoreP >= 7 || S.scoreA >= 7){
+    S.mode = 'over';
+    document.getElementById('endTitle').textContent = S.scoreP >= 7 ? 'YOU WIN' : 'IT TAKES IT';
+    document.getElementById('endScore').textContent = S.scoreP + ' — ' + S.scoreA;
+    document.getElementById('endScreen').classList.remove('hidden');
+    setDepthTone(0);
+    return;
+  }
+  serve(winner === 'A'); // conceder receives: ball comes toward the player who just lost the point... toward loser
+}
+
+/* ---------- flat (D1) ---------- */
+function startFlat(){
+  flatBall = { x:0, y:0, vx:(Math.random()<0.5?-1:1)*0.95, vy:0.75 };
+  flatPad = 0; flatPadA = 0; serveTimer = 0.6;
+}
+function stepFlat(dt){
+  if (serveTimer > 0){ serveTimer -= dt; return; }
+  const b = flatBall;
+  b.x += b.vx * dt; b.y += b.vy * dt;
+  if (b.x > 1 - BALL_R){ b.x = 1 - BALL_R; b.vx = -Math.abs(b.vx); tick(1); }
+  if (b.x < -1 + BALL_R){ b.x = -1 + BALL_R; b.vx = Math.abs(b.vx); tick(1); }
+  // player bar at bottom (y=-1), AI bar at top (y=+1); bars are wide in X
+  const barW = 0.62;
+  if (b.vy < 0 && b.y <= -1 + 0.09 + BALL_R && b.y > -1.05){
+    if (Math.abs(b.x - flatPad) <= barW/2 + BALL_R){
+      b.y = -1 + 0.09 + BALL_R; b.vy = Math.abs(b.vy) * 1.03;
+      b.vx += (b.x - flatPad) * 1.1; thock(1);
+    }
+  }
+  if (b.vy > 0 && b.y >= 1 - 0.09 - BALL_R && b.y < 1.05){
+    if (Math.abs(b.x - flatPadA) <= barW/2 + BALL_R){
+      b.y = 1 - 0.09 - BALL_R; b.vy = -Math.abs(b.vy) * 1.03;
+      b.vx += (b.x - flatPadA) * 1.1; thock(1);
+    }
+  }
+  // AI flat bar tracks with error
+  flatPadA += Math.max(-1.5*dt, Math.min(1.5*dt, (b.x - flatPadA) * 2.2 * dt * 3));
+  flatPadA = Math.max(-0.75, Math.min(0.75, flatPadA));
+  if (b.y < -1.12) point('A');
+  else if (b.y > 1.12) point('P');
+}
+
+/* ---------- cube physics (D2) ---------- */
+function predictIntercept(){
+  // simulate a copy forward to z=0 (player face), honouring curve + wall bounces
+  if (ball.vz >= 0 || S.mode === 'flat') return null;
+  let x = ball.x, y = ball.y, z = ball.z, vx = ball.vx, vy = ball.vy, vz = ball.vz;
+  const cx = ball.curveX, cy = ball.curveY, h = 1/240;
+  for (let i = 0; i < 240 * 3; i++){
+    vx += cx * h; vy += cy * h;
+    x += vx * h; y += vy * h; z += vz * h;
+    if (x > 1 - BALL_R){ x = 1 - BALL_R; vx = -Math.abs(vx); }
+    if (x < -1 + BALL_R){ x = -1 + BALL_R; vx = Math.abs(vx); }
+    if (y > 1 - BALL_R){ y = 1 - BALL_R; vy = -Math.abs(vy); }
+    if (y < -1 + BALL_R){ y = -1 + BALL_R; vy = Math.abs(vy); }
+    if (z <= 0) return { x, y };
+  }
+  return null;
+}
+function paddleHit(isPlayer){
+  const pad = isPlayer ? padP : padA;
+  ball.speed = Math.min(ball.speed * 1.04, 2.25);
+  const ox = (ball.x - pad.x) / (pad.w / 2);
+  const oy = (ball.y - pad.y) / (pad.h / 2);
+  let nvx = ox * 1.45 + pad.vx * 0.45;
+  let nvy = oy * 1.45 + pad.vy * 0.45;
+  const cap = ball.speed * 1.15;
+  const m = Math.hypot(nvx, nvy);
+  if (m > cap){ nvx = nvx / m * cap; nvy = nvy / m * cap; }
+  ball.vx = nvx; ball.vy = nvy;
+  ball.vz = (isPlayer ? 1 : -1) * ball.speed;
+  // spin -> curve (Magnus-style, capped, spec §7)
+  ball.curveX = Math.max(-1.6, Math.min(1.6, pad.vy * 0.9));
+  ball.curveY = Math.max(-1.6, Math.min(1.6, -pad.vx * 0.9));
+  antiStall();
+  pad.ripple = 1; pad.rippleX = ball.x; pad.rippleY = ball.y;
+  thock(ball.speed); if (isPlayer) buzz(10);
+}
+function stepCube(dt){
+  if (serveTimer > 0){ serveTimer -= dt; updateAI(dt); return; }
+  // curve
+  ball.vx += ball.curveX * dt; ball.vy += ball.curveY * dt;
+  ball.x += ball.vx * dt; ball.y += ball.vy * dt; ball.z += ball.vz * dt;
+  // walls
+  if (ball.x > 1 - BALL_R){ ball.x = 1 - BALL_R; ball.vx = -Math.abs(ball.vx); tick(ball.speed); }
+  if (ball.x < -1 + BALL_R){ ball.x = -1 + BALL_R; ball.vx = Math.abs(ball.vx); tick(ball.speed); }
+  if (ball.y > 1 - BALL_R){ ball.y = 1 - BALL_R; ball.vy = -Math.abs(ball.vy); tick(ball.speed); }
+  if (ball.y < -1 + BALL_R){ ball.y = -1 + BALL_R; ball.vy = Math.abs(ball.vy); tick(ball.speed); }
+  // player face
+  if (ball.z <= 0 && ball.vz < 0){
+    if (Math.abs(ball.x - padP.x) <= padP.w/2 + BALL_R && Math.abs(ball.y - padP.y) <= padP.h/2 + BALL_R){
+      ball.z = 0; paddleHit(true);
+    } else if (ball.z < -0.12){ point('A'); return; }
+  }
+  // AI face / practice wall
+  if (ball.z >= 1 && ball.vz > 0){
+    if (S.mode === 'practice'){
+      ball.z = 1; ball.vz = -Math.abs(ball.vz); ball.curveX *= 0.5; ball.curveY *= 0.5; thock(ball.speed);
+    } else if (Math.abs(ball.x - padA.x) <= padA.w/2 + BALL_R && Math.abs(ball.y - padA.y) <= padA.h/2 + BALL_R){
+      ball.z = 1; paddleHit(false);
+    } else if (ball.z > 1.12){ point('P'); return; }
+  }
+  updateAI(dt);
+  // trail
+  ball.trail.push({ x: ball.x, y: ball.y, z: ball.z });
+  if (ball.trail.length > 34) ball.trail.shift();
+}
+function updateAI(dt){
+  if (S.mode === 'practice') return;
+  padA.retarget -= dt;
+  if (padA.retarget <= 0){
+    padA.retarget = 0.12;
+    // AI predicts intercept at z=1 when ball travels toward it, else drifts home
+    let tx = 0, ty = 0;
+    if (ball.vz > 0){
+      let x = ball.x, y = ball.y, z = ball.z, vx = ball.vx, vy = ball.vy, vz = ball.vz;
+      const cf = padA.curveFactor || 1;
+      const h = 1/120;
+      for (let i = 0; i < 360; i++){
+        vx += ball.curveX * cf * h; vy += ball.curveY * cf * h;
+        x += vx * h; y += vy * h; z += vz * h;
+        if (x > 1 - BALL_R) vx = -Math.abs(vx); if (x < -1 + BALL_R) vx = Math.abs(vx);
+        if (y > 1 - BALL_R) vy = -Math.abs(vy); if (y < -1 + BALL_R) vy = Math.abs(vy);
+        if (z >= 1) break;
+      }
+      tx = x; ty = y;
+    }
+    // error grows with ball speed and the AI only ever estimates curve (spec §10 error model)
+    const errScale = 0.16 + Math.max(0, ball.speed - 1.18) * 0.55;
+    padA.curveFactor = 0.78 + Math.random() * 0.18;
+    padA.errX = (Math.random() - 0.5) * 2 * errScale;
+    padA.errY = (Math.random() - 0.5) * 2 * errScale;
+    padA.tx = tx + padA.errX; padA.ty = ty + padA.errY;
+  }
+  const maxV = 1.55; // casual: 0.7x-ish of a fast human drag, spec §10
+  const dx = (padA.tx || 0) - padA.x, dy = (padA.ty || 0) - padA.y;
+  const ox = padA.x, oy = padA.y;
+  padA.x += Math.max(-maxV * dt, Math.min(maxV * dt, dx * 6 * dt));
+  padA.y += Math.max(-maxV * dt, Math.min(maxV * dt, dy * 6 * dt));
+  padA.x = Math.max(-0.78, Math.min(0.78, padA.x));
+  padA.y = Math.max(-0.78, Math.min(0.78, padA.y));
+  padA.vx = (padA.x - ox) / Math.max(dt, 0.001); padA.vy = (padA.y - oy) / Math.max(dt, 0.001);
+}
+
+/* ---------- projection & drawing ---------- */
+function proj(x, y, z){
+  const cx = W / 2, cy = H / 2;
+  const halfW = Math.min(W * 0.44, H * 0.40), halfH = Math.min(H * 0.36, W * 0.46);
+  const d = S.extrude; // 0..1
+  const s = 1 - z * 0.52 * d;
+  const par = (S.mode === 'cube' || S.mode === 'practice') && !reduceMotion ? ball.x * 6 * z * d : 0;
+  return { x: cx + x * halfW * s - par, y: cy - y * halfH * s, s, halfW, halfH, cx, cy };
+}
+let reduceMotion = false;
+try { reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch(e){}
+
+function drawCube(){
+  const c = [[-1,-1],[1,-1],[1,1],[-1,1]];
+  const front = c.map(p => proj(p[0], p[1], 0));
+  const back = c.map(p => proj(p[0], p[1], 1));
+  // reflection (Addendum B1): mirrored cube below, faint
+  ctx.save(); ctx.globalAlpha = 0.10;
+  ctx.strokeStyle = 'rgba(94,255,190,0.5)'; ctx.lineWidth = 1;
+  const reflY = H / 2 + Math.min(H * 0.36, W * 0.46);
+  ctx.beginPath();
+  front.forEach((p, i) => { const y = reflY + (reflY - p.y) * 0.55; i ? ctx.lineTo(p.x, y) : ctx.moveTo(p.x, y); });
+  ctx.closePath(); ctx.stroke(); ctx.restore();
+
+  // faces: faint glass + ball-proximity glow
+  const bp = proj(ball.x, ball.y, ball.z);
+  ctx.beginPath();
+  front.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+  const g = ctx.createRadialGradient(bp.x, bp.y, 4, bp.x, bp.y, 190);
+  g.addColorStop(0, 'rgba(120,255,200,0.10)'); g.addColorStop(1, 'rgba(120,255,200,0.015)');
+  ctx.fillStyle = g; ctx.fill();
+  if (S.extrude > 0.02){
+    ctx.beginPath();
+    back.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+    ctx.fillStyle = 'rgba(140,190,255,0.045)'; ctx.fill();
+  }
+  // score flood on a face
+  if (flashFace > 0){
+    ctx.save(); ctx.globalAlpha = flashFace * 1.6;
+    ctx.fillStyle = flashGood ? 'rgba(94,255,190,0.20)' : 'rgba(255,120,150,0.16)';
+    const face = flashGood ? back : front;
+    ctx.beginPath(); face.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // edges
+  ctx.lineWidth = 1.6; ctx.strokeStyle = 'rgba(94,255,190,0.85)';
+  ctx.shadowColor = 'rgba(64,255,178,0.8)'; ctx.shadowBlur = 12;
+  ctx.beginPath(); front.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.stroke();
+  if (S.extrude > 0.02){
+    ctx.lineWidth = 1.1; ctx.strokeStyle = 'rgba(160,210,255,0.55)';
+    ctx.beginPath(); back.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.stroke();
+    ctx.strokeStyle = 'rgba(94,255,190,0.4)';
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++){ ctx.moveTo(front[i].x, front[i].y); ctx.lineTo(back[i].x, back[i].y); }
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+}
+function drawPaddle(pad, z, isPlayer){
+  const tl = proj(pad.x - pad.w/2, pad.y + pad.h/2, z);
+  const br = proj(pad.x + pad.w/2, pad.y - pad.h/2, z);
+  const w = br.x - tl.x, h = br.y - tl.y;
+  ctx.save();
+  ctx.beginPath();
+  const r = Math.min(14, w * 0.12);
+  ctx.roundRect(tl.x, tl.y, w, h, r);
+  ctx.fillStyle = isPlayer ? 'rgba(64,255,178,0.13)' : 'rgba(190,220,255,0.10)';
+  ctx.fill();
+  ctx.lineWidth = isPlayer ? 2.2 : 1.6;
+  ctx.strokeStyle = isPlayer ? 'rgba(140,255,205,0.95)' : 'rgba(200,225,255,0.7)';
+  ctx.shadowColor = isPlayer ? 'rgba(64,255,178,0.9)' : 'rgba(160,200,255,0.6)';
+  ctx.shadowBlur = isPlayer ? 16 : 8;
+  ctx.stroke(); ctx.shadowBlur = 0;
+  // membrane ripple from last hit (Addendum A3/B3 visual root, present from Stage 1)
+  if (pad.ripple > 0.02){
+    const rp = proj(pad.rippleX, pad.rippleY, z);
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.y, (1 - pad.ripple) * Math.max(w, h) * 0.55 + 4, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(220,255,240,' + (pad.ripple * 0.7) + ')'; ctx.lineWidth = 1.6; ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawBall(){
+  // shadows first: floor + left wall (spec §11.2)
+  const fs = proj(ball.x, -1, ball.z), ws = proj(-1, ball.y, ball.z);
+  ctx.save();
+  ctx.fillStyle = 'rgba(120,255,200,0.20)';
+  ctx.beginPath(); ctx.ellipse(fs.x, fs.y, 15 * fs.s + 4, 5 * fs.s + 2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(ws.x, ws.y, 5 * ws.s + 2, 15 * ws.s + 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // trail ribbon (spec §11.3 / B2): width, fading, true 3D path
+  const tr = ball.trail;
+  if (tr.length > 1){
+    for (let i = 1; i < tr.length; i++){
+      const a = proj(tr[i-1].x, tr[i-1].y, tr[i-1].z), b = proj(tr[i].x, tr[i].y, tr[i].z);
+      const f = i / tr.length;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = 'rgba(110,255,195,' + (f * 0.5) + ')';
+      ctx.lineWidth = 1 + f * 7 * b.s; ctx.lineCap = 'round'; ctx.stroke();
+    }
+  }
+  const p = proj(ball.x, ball.y, ball.z);
+  const r = (10 + 15 * (1 - ball.z * S.extrude)) * p.s + 4;
+  // bloom halo
+  const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 3.4);
+  halo.addColorStop(0, 'rgba(190,255,225,0.55)'); halo.addColorStop(0.35, 'rgba(110,255,195,0.18)'); halo.addColorStop(1, 'rgba(110,255,195,0)');
+  ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(p.x, p.y, r * 3.4, 0, Math.PI * 2); ctx.fill();
+  // glass shell + bright core
+  ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(220,255,240,0.92)'; ctx.fill();
+  ctx.lineWidth = 1.4; ctx.strokeStyle = 'rgba(160,255,215,0.9)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(p.x, p.y, r * 0.45, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff'; ctx.fill();
+}
+function drawIntercept(){
+  const hit = predictIntercept();
+  if (!hit) return;
+  const p = proj(hit.x, hit.y, 0);
+  const rr = 26 - ball.z * 13;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(9, rr), 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255,235,170,0.85)'; ctx.lineWidth = 2;
+  ctx.shadowColor = 'rgba(255,220,120,0.8)'; ctx.shadowBlur = 8; ctx.stroke();
+  ctx.beginPath(); ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,235,170,0.9)'; ctx.fill();
+  ctx.restore();
+  // serve telegraph (spec §11.6)
+  if (serveTimer > 0){
+    const bp = proj(ball.x, ball.y, ball.z);
+    ctx.save(); ctx.setLineDash([3, 7]);
+    ctx.beginPath(); ctx.moveTo(bp.x, bp.y); ctx.lineTo(p.x, p.y);
+    ctx.strokeStyle = 'rgba(255,235,170,0.4)'; ctx.lineWidth = 1.4; ctx.stroke(); ctx.restore();
+  }
+}
+function drawScore(){
+  ctx.save();
+  ctx.font = '200 44px "Avenir Next","Segoe UI",system-ui,sans-serif';
+  ctx.fillStyle = 'rgba(234,255,245,0.92)'; ctx.textAlign = 'left';
+  ctx.fillText(String(S.scoreP), 22, 58);
+  ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(190,220,255,0.8)';
+  ctx.fillText(String(S.scoreA), W - 66, 58);
+  ctx.font = '300 11px "Avenir Next",system-ui,sans-serif'; ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(143,216,187,0.75)'; ctx.fillText('YOU', 24, 76);
+  ctx.textAlign = 'right'; ctx.fillText('CPU', W - 68, 76);
+  ctx.restore();
+}
+function drawBanner(){
+  if (S.bannerT <= 0) return;
+  const a = Math.min(1, S.bannerT / 0.6);
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.font = '200 ' + Math.min(54, W * 0.13) + 'px "Avenir Next","Segoe UI",system-ui,sans-serif';
+  ctx.textAlign = 'center'; ctx.fillStyle = '#eafff5';
+  ctx.shadowColor = 'rgba(64,255,178,0.9)'; ctx.shadowBlur = 26;
+  const ls = Math.min(18, W * 0.045);
+  try { ctx.letterSpacing = ls + 'px'; } catch(e){}
+  ctx.fillText(S.banner, W / 2, H / 2 - Math.min(H * 0.36, W * 0.46) - 34);
+  ctx.restore();
+}
+function drawFlat(){
+  // D1: classic flat pong on the front face
+  const tl = proj(-1, 1, 0), br = proj(1, -1, 0);
+  ctx.save();
+  ctx.strokeStyle = 'rgba(94,255,190,0.85)'; ctx.lineWidth = 1.6;
+  ctx.shadowColor = 'rgba(64,255,178,0.8)'; ctx.shadowBlur = 12;
+  ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y); ctx.shadowBlur = 0;
+  ctx.setLineDash([4, 9]); ctx.strokeStyle = 'rgba(94,255,190,0.3)';
+  ctx.beginPath(); ctx.moveTo(tl.x, (tl.y + br.y) / 2); ctx.lineTo(br.x, (tl.y + br.y) / 2); ctx.stroke(); ctx.setLineDash([]);
+  const barW = 0.62, barH = 0.07;
+  function bar(cxw, cyw, col){
+    const a = proj(cxw - barW/2, cyw + barH/2, 0), b = proj(cxw + barW/2, cyw - barH/2, 0);
+    ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(a.x, a.y, b.x - a.x, b.y - a.y, 5); ctx.fill();
+  }
+  bar(flatPadA, 0.965, 'rgba(200,225,255,0.85)');
+  bar(flatPad, -0.965, 'rgba(140,255,205,0.95)');
+  if (flatBall){
+    const p = proj(flatBall.x, flatBall.y, 0);
+    const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 42);
+    halo.addColorStop(0, 'rgba(190,255,225,0.5)'); halo.addColorStop(1, 'rgba(110,255,195,0)');
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(p.x, p.y, 42, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI * 2); ctx.fillStyle = '#eafff5'; ctx.fill();
+  }
+  ctx.restore();
+  drawScore();
+}
+
+/* ---------- main loop ---------- */
+let lastT = performance.now(), acc = 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  let dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  S.time += dt;
+  if (S.bannerT > 0) S.bannerT -= dt;
+  if (flashFace > 0) flashFace -= dt;
+  padP.ripple = Math.max(0, padP.ripple - dt * 3.2);
+  padA.ripple = Math.max(0, padA.ripple - dt * 3.2);
+
+  const playing = (S.mode === 'flat' || S.mode === 'cube' || S.mode === 'practice' || S.mode === 'extrude');
+  if (playing && S.mode !== 'paused'){
+    acc += dt;
+    const h = 1 / 120;
+    let n = 0;
+    while (acc >= h && n < 12){
+      if (S.mode === 'flat') stepFlat(h);
+      else if (S.mode === 'extrude'){
+        S.extrude = Math.min(1, S.extrude + h / 1.2);
+        if (S.extrude >= 1){ S.mode = (S.practice ? 'practice' : 'cube'); serve(true); }
+      }
+      else stepCube(h);
+      acc -= h; n++;
+    }
+    if (n === 12) acc = 0;
+  }
+  // depth tone (spec §11.4): pitch maps to Z only
+  if (AC && depthGain){
+    const on = playing && S.mode !== 'flat' && serveTimer <= 0;
+    depthGain.gain.value += ((on ? 0.016 : 0) - depthGain.gain.value) * 0.1;
+    if (depthOsc) depthOsc.frequency.value = 150 - ball.z * 75;
+  }
+  // render
+  ctx.clearRect(0, 0, W, H);
+  const bg = ctx.createRadialGradient(W/2, H/2, 10, W/2, H/2, Math.max(W, H) * 0.75);
+  bg.addColorStop(0, '#03130c'); bg.addColorStop(0.6, '#010805'); bg.addColorStop(1, '#000000');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  if (S.mode === 'menu' || S.mode === 'over'){
+    // idle: cube slowly present, ball orbiting gently (menu sells itself, spec B4)
+    S.extrude = 1;
+    ball.x = Math.sin(S.time * 0.6) * 0.45; ball.y = Math.cos(S.time * 0.43) * 0.4; ball.z = 0.5 + Math.sin(S.time * 0.31) * 0.3;
+    ball.trail.push({ x: ball.x, y: ball.y, z: ball.z }); if (ball.trail.length > 34) ball.trail.shift();
+    drawCube(); drawBall();
+  } else if (S.mode === 'flat' && S.extrude < 0.05){
+    drawFlat();
+  } else {
+    drawCube();
+    if (S.mode !== 'extrude'){
+      drawPaddle(padA, 1, false);
+      drawIntercept();
+      drawBall();
+      drawPaddle(padP, 0, true);
+      if (S.mode !== 'practice') drawScore();
+    } else {
+      drawBall();
+    }
+  }
+  drawBanner();
+}
+requestAnimationFrame(frame);
+
+/* ---------- input: relative drag, one thumb (spec §6) ---------- */
+let pointerDown = false, lastPX = 0, lastPY = 0, twoFinger = false;
+function onDown(e){
+  audioInit();
+  if (e.isPrimary === false) { twoFinger = true; togglePause(); return; }
+  pointerDown = true; lastPX = e.clientX; lastPY = e.clientY;
+}
+function onMove(e){
+  if (!pointerDown || !e.isPrimary) return;
+  const dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+  lastPX = e.clientX; lastPY = e.clientY;
+  const halfW = Math.min(W * 0.44, H * 0.40), halfH = Math.min(H * 0.36, W * 0.46);
+  if (S.mode === 'flat'){
+    flatPad = Math.max(-0.72, Math.min(0.72, flatPad + (dx / halfW) * 1.15));
+    return;
+  }
+  const ox = padP.x, oy = padP.y;
+  padP.x = Math.max(-0.74, Math.min(0.74, padP.x + (dx / halfW) * 1.15));
+  padP.y = Math.max(-0.74, Math.min(0.74, padP.y - (dy / halfH) * 1.15));
+  // instantaneous paddle velocity (smoothed in the tick below via lerp)
+  padP.vx = padP.vx * 0.55 + ((padP.x - ox) * 60) * 0.45;
+  padP.vy = padP.vy * 0.55 + ((padP.y - oy) * 60) * 0.45;
+}
+function onUp(e){ if (e.isPrimary) pointerDown = false; }
+canvas.addEventListener('pointerdown', onDown);
+canvas.addEventListener('pointermove', onMove);
+canvas.addEventListener('pointerup', onUp);
+canvas.addEventListener('pointercancel', onUp);
+// paddle velocity decay when not dragging
+setInterval(() => { if (!pointerDown){ padP.vx *= 0.6; padP.vy *= 0.6; } }, 50);
+
+/* ---------- flow / buttons ---------- */
+const pauseBtn = document.getElementById('pauseBtn');
+function setDepthTone(v){ if (depthGain) depthGain.gain.value = v; }
+function startMatch(practice){
+  audioInit();
+  S.practice = !!practice;
+  S.scoreP = 0; S.scoreA = 0; S.extrude = 0;
+  padP.x = 0; padP.y = 0; padA.x = 0; padA.y = 0;
+  document.getElementById('menu').classList.add('hidden');
+  document.getElementById('endScreen').classList.add('hidden');
+  pauseBtn.style.display = 'flex';
+  if (practice){
+    S.mode = 'extrude'; S.extrude = 0.999; S.mode = 'practice';
+    S.extrude = 1; serve(false); showBanner('PRACTICE');
+  } else {
+    S.mode = 'flat'; startFlat(); showBanner('FLAT');
+  }
+}
+function togglePause(){
+  if (S.mode === 'cube' || S.mode === 'practice' || S.mode === 'flat'){
+    S.prevMode = S.mode; S.mode = 'paused';
+    document.getElementById('pauseScreen').classList.remove('hidden'); setDepthTone(0);
+  }
+}
+document.getElementById('matchBtn').addEventListener('click', () => startMatch(false));
+document.getElementById('practiceBtn').addEventListener('click', () => startMatch(true));
+document.getElementById('againBtn').addEventListener('click', () => startMatch(false));
+document.getElementById('menuBtn').addEventListener('click', quitToMenu);
+document.getElementById('quitBtn').addEventListener('click', quitToMenu);
+document.getElementById('resumeBtn').addEventListener('click', () => {
+  document.getElementById('pauseScreen').classList.add('hidden'); S.mode = S.prevMode;
+});
+pauseBtn.addEventListener('click', togglePause);
+function quitToMenu(){
+  S.mode = 'menu'; setDepthTone(0);
+  document.getElementById('endScreen').classList.add('hidden');
+  document.getElementById('pauseScreen').classList.add('hidden');
+  document.getElementById('menu').classList.remove('hidden');
+  pauseBtn.style.display = 'none';
+}
+/* test hook: only active with ?test in the URL; exposes internals to the soak harness */
+if (window.location && window.location.search && window.location.search.indexOf('test') >= 0){
+  window.__HP = { S, ball, padP, padA, serve, stepCube, stepFlat, startFlat, predictIntercept, onDown, onMove, onUp, point };
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (S.mode === 'cube' || S.mode === 'practice' || S.mode === 'flat')) togglePause();
+});
+</script>
+</body>
+</html>
