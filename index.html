@@ -26,10 +26,6 @@
             background:rgba(10,30,22,.4);border:1px solid rgba(94,255,190,.35);border-radius:50%;color:#bff5dd;
             font-size:16px;display:none;align-items:center;justify-content:center;cursor:pointer}
   #endTitle{font-size:clamp(28px,8vw,44px);font-weight:200;letter-spacing:.3em;text-indent:.3em}
-  #phasePips{position:fixed;right:12px;top:50%;transform:translateY(-50%);z-index:9;display:none;flex-direction:column;gap:12px}
-  .pip{width:26px;height:26px;border-radius:50%;border:2px solid;background:rgba(0,0,0,.35);cursor:pointer;padding:0}
-  .pip.on{box-shadow:0 0 14px currentColor;transform:scale(1.18)}
-  #pip0{color:#6effc3;border-color:#6effc3}#pip1{color:#ff9ed2;border-color:#ff9ed2}#pip2{color:#beaaff;border-color:#beaaff}
   #endScore{margin-top:12px;font-size:20px;color:#8fd8bb;letter-spacing:.2em}
   .mark{margin-top:34px;font-size:11px;letter-spacing:.3em;color:#4d7a67}
 </style>
@@ -37,11 +33,6 @@
 <body>
 <canvas id="game"></canvas>
 <button id="pauseBtn" aria-label="Pause">| |</button>
-<div id="phasePips">
-  <button class="pip" id="pip0" aria-label="Jade phase"></button>
-  <button class="pip" id="pip1" aria-label="Bismuth phase"></button>
-  <button class="pip" id="pip2" aria-label="Void phase"></button>
-</div>
 
 <div class="overlay" id="menu">
   <h1>HYPERPONG</h1>
@@ -49,7 +40,8 @@
   <button class="btn" id="matchBtn">MATCH</button>
   <button class="btn" id="practiceBtn">PRACTICE CUBE</button>
   <div class="note">Drag anywhere to move your paddle. Its speed at the hit is the spin &mdash; bend the ball around the other paddle.<br>
-  At 3 points the <b>Phase</b> dimension opens: gates shift the ball between Jade, Bismuth and Void, each with its own physics. Flick up or down (or tap the pips) to match its phase &mdash; a paddle only touches a ball in its own phase.</div>
+  At 3 points the gates open. Aim the ball through one to change its dimension on the way to the CPU &mdash; Jade is honest, Bismuth bends hard, Void is a laser. Your paddle always hits, in every dimension.<br>
+  Strike the ball with a fast-moving paddle for a <b>Power Return</b>.</div>
   <div class="mark">JADE STATIC</div>
 </div>
 
@@ -112,7 +104,8 @@ function buzz(ms){ if (navigator.vibrate) try{ navigator.vibrate(ms); }catch(e){
 /* ---------- game state ---------- */
 const S = {
   mode: 'menu',           // menu | cube | practice | over | paused
-  phaseActive: false,     // Phase dimension opens at 3 points (or always in Practice)
+  phaseActive: false,     // Gates open at 3 points (or always in Practice)
+  powerT: 0,              // Power Return flash timer
   prevMode: 'cube',
   scoreP: 0, scoreA: 0,
   extrude: 1,             // cube depth factor (1 = full cube, always)
@@ -148,14 +141,6 @@ function shiftBallPhase(){
   blip(PHASES[ball.phase].freq, 0.16, 0.16, 'sine');
   buzz(14);
 }
-function setPlayerPhase(p){
-  padP.phase = ((p % 3) + 3) % 3;
-  for (let i = 0; i < 3; i++){
-    const el = document.getElementById('pip' + i);
-    if (el) el.className = 'pip' + (i === padP.phase ? ' on' : '');
-  }
-  blip(PHASES[padP.phase].freq, 0.08, 0.08, 'sine');
-}
 let flashFace = 0, flashGood = true;   // score light flood
 let edgeFlare = 0;                      // neon edge flare on hits/scores (decays)
 
@@ -166,7 +151,7 @@ function serve(towardPlayer){
   ball.x = 0; ball.y = 0; ball.z = 0.5;
   ball.curveX = 0; ball.curveY = 0; ball.speed = 1.18; ball.trail.length = 0;
   ball.phase = 0; ball.ghostP = false; ball.ghostA = false;
-  padA.phase = 0; padA.phaseTimer = 0; setPlayerPhase(0); setGates();
+  setGates();
   const ang = (Math.random() * 0.9 - 0.45);
   const ang2 = (Math.random() * 0.7 - 0.35);
   ball.vz = (towardPlayer ? -1 : 1) * ball.speed;
@@ -229,6 +214,13 @@ function paddleHit(isPlayer){
   if (m > cap){ nvx = nvx / m * cap; nvy = nvy / m * cap; }
   ball.vx = nvx; ball.vy = nvy;
   ball.vz = (isPlayer ? 1 : -1) * ball.speed;
+  // Power Return: strike it with a fast-moving paddle and the shot leaves hot (replaces phase-matching, Dec 22)
+  if (isPlayer && Math.hypot(pad.vx, pad.vy) > 3.4){
+    ball.speed = Math.min(2.6, ball.speed * 1.22);
+    ball.vz = (isPlayer ? 1 : -1) * ball.speed;
+    S.powerT = 0.9; edgeFlare = 1;
+    blip(340, 0.14, 0.22, 'sawtooth', 620); buzz([10, 30, 18]);
+  }
   // spin -> curve (Magnus-style, capped, spec §7)
   ball.curveX = Math.max(-1.6, Math.min(1.6, pad.vy * 0.9));
   ball.curveY = Math.max(-1.6, Math.min(1.6, -pad.vx * 0.9));
@@ -258,11 +250,9 @@ function stepCube(dt){
   if (ball.x < -1 + BALL_R){ ball.x = -1 + BALL_R; ball.vx = Math.abs(ball.vx); tick(ball.speed); }
   if (ball.y > 1 - BALL_R){ ball.y = 1 - BALL_R; ball.vy = -Math.abs(ball.vy); tick(ball.speed); }
   if (ball.y < -1 + BALL_R){ ball.y = -1 + BALL_R; ball.vy = Math.abs(ball.vy); tick(ball.speed); }
-  // player face — phase-bound: a paddle only touches a ball in its own phase
+  // player face — the paddle always hits, in every phase (George, Dec 22: no colour-matching)
   if (ball.z <= 0 && ball.vz < 0){
-    const mismatch = S.phaseActive && padP.phase !== ball.phase;
-    if (mismatch && !ball.ghostP){ ball.ghostP = true; blip(180, 0.22, 0.14, 'sine', 70); }
-    if (!mismatch && Math.abs(ball.x - padP.x) <= padP.w/2 + BALL_R && Math.abs(ball.y - padP.y) <= padP.h/2 + BALL_R){
+    if (Math.abs(ball.x - padP.x) <= padP.w/2 + BALL_R && Math.abs(ball.y - padP.y) <= padP.h/2 + BALL_R){
       ball.z = 0; paddleHit(true);
     } else if (ball.z < -0.12){ point('A'); return; }
   }
@@ -270,9 +260,6 @@ function stepCube(dt){
   if (ball.z >= 1 && ball.vz > 0){
     if (S.mode === 'practice'){
       ball.z = 1; ball.vz = -Math.abs(ball.vz); ball.curveX *= 0.5; ball.curveY *= 0.5; thock(ball.speed);
-    } else if (S.phaseActive && padA.phase !== ball.phase){
-      if (!ball.ghostA){ ball.ghostA = true; blip(180, 0.22, 0.10, 'sine', 70); }
-      if (ball.z > 1.12){ point('P'); return; }
     } else if (Math.abs(ball.x - padA.x) <= padA.w/2 + BALL_R && Math.abs(ball.y - padA.y) <= padA.h/2 + BALL_R){
       ball.z = 1; paddleHit(false);
     } else if (ball.z > 1.12){ point('P'); return; }
@@ -284,15 +271,7 @@ function stepCube(dt){
 }
 function updateAI(dt){
   if (S.mode === 'practice') return;
-  // AI phase shifting: steps one phase at a time toward the ball's phase, telegraphed delay (spec §8)
-  if (S.phaseActive && padA.phase !== ball.phase){
-    padA.phaseTimer += dt;
-    if (padA.phaseTimer > 0.38){
-      padA.phaseTimer = 0;
-      const fwd = (ball.phase - padA.phase + 3) % 3;
-      padA.phase = (padA.phase + (fwd === 1 ? 1 : 2)) % 3;
-    }
-  } else padA.phaseTimer = 0;
+  // (AI has no phase to shift — phases belong to the ball, not the paddles)
   padA.retarget -= dt;
   if (padA.retarget <= 0){
     padA.retarget = 0.12;
@@ -449,7 +428,7 @@ function drawPaddle(pad, z, isPlayer){
   ctx.beginPath();
   const r = Math.min(14, w * 0.12);
   ctx.roundRect(tl.x, tl.y, w, h, r);
-  const pcol = S.phaseActive ? PHASES[pad.phase].col : (isPlayer ? '110,255,195' : '190,220,255');
+  const pcol = isPlayer ? '110,255,195' : '170,205,255';
   ctx.fillStyle = 'rgba(' + pcol + ',0.13)';
   ctx.fill();
   ctx.lineWidth = isPlayer ? 6.5 : 4.5;
@@ -548,6 +527,16 @@ function drawScore(){
   ctx.textAlign = 'right'; ctx.fillText('CPU', W - 68, 76);
   ctx.restore();
 }
+function drawPower(){
+  if (S.powerT <= 0) return;
+  ctx.save(); ctx.globalAlpha = Math.min(1, S.powerT / 0.4);
+  ctx.font = '300 ' + Math.min(26, W * 0.07) + 'px "Avenir Next","Segoe UI",system-ui,sans-serif';
+  ctx.textAlign = 'center'; ctx.fillStyle = '#ffe9a8';
+  ctx.shadowColor = 'rgba(255,210,110,0.95)'; ctx.shadowBlur = 18;
+  try { ctx.letterSpacing = '10px'; } catch(e){}
+  ctx.fillText('POWER RETURN', W / 2, H / 2 + Math.min(H * 0.36, W * 0.46) + 44);
+  ctx.restore();
+}
 function drawBanner(){
   if (S.bannerT <= 0) return;
   const a = Math.min(1, S.bannerT / 0.6);
@@ -570,6 +559,7 @@ function frame(now){
   if (S.bannerT > 0) S.bannerT -= dt;
   if (flashFace > 0) flashFace -= dt;
   if (edgeFlare > 0) edgeFlare = Math.max(0, edgeFlare - dt * 4);
+  if (S.powerT > 0) S.powerT -= dt;
   padP.ripple = Math.max(0, padP.ripple - dt * 3.2);
   padA.ripple = Math.max(0, padA.ripple - dt * 3.2);
 
@@ -611,6 +601,7 @@ function frame(now){
     if (S.mode !== 'practice') drawScore();
   }
   drawBanner();
+  drawPower();
 }
 requestAnimationFrame(frame);
 
@@ -635,29 +626,13 @@ function onMove(e){
   padP.vx = padP.vx * 0.55 + ((padP.x - ox) * 60) * 0.45;
   padP.vy = padP.vy * 0.55 + ((padP.y - oy) * 60) * 0.45;
 }
-function onUp(e){
-  if (!e.isPrimary) return;
-  pointerDown = false;
-  // quick flick up/down = phase shift (spec §6): <220 ms, >55 px, mostly vertical
-  const dt = performance.now() - gestT;
-  const dy = e.clientY - gestY, dx = e.clientX - gestX;
-  if (S.phaseActive && dt < 220 && Math.abs(dy) > 55 && Math.abs(dy) > Math.abs(dx) * 1.4){
-    setPlayerPhase(padP.phase + (dy < 0 ? 1 : -1)); buzz(18);
-  }
-}
+function onUp(e){ if (e.isPrimary) pointerDown = false; }
 canvas.addEventListener('pointerdown', onDown);
 canvas.addEventListener('pointermove', onMove);
 canvas.addEventListener('pointerup', onUp);
 canvas.addEventListener('pointercancel', onUp);
-// paddle velocity decay when not dragging + phase pips visibility
-setInterval(() => {
-  if (!pointerDown){ padP.vx *= 0.6; padP.vy *= 0.6; }
-  const pips = document.getElementById('phasePips');
-  if (pips) pips.style.display = (S.phaseActive && (S.mode === 'cube' || S.mode === 'practice')) ? 'flex' : 'none';
-}, 50);
-for (let i = 0; i < 3; i++){
-  document.getElementById('pip' + i).addEventListener('pointerdown', (ev) => { ev.stopPropagation(); audioInit(); setPlayerPhase(i); });
-}
+// paddle velocity decay when not dragging
+setInterval(() => { if (!pointerDown){ padP.vx *= 0.6; padP.vy *= 0.6; } }, 50);
 
 /* ---------- flow / buttons ---------- */
 const pauseBtn = document.getElementById('pauseBtn');
@@ -673,11 +648,9 @@ function startMatch(practice){
   S.extrude = 1;
   if (practice){
     S.mode = 'practice'; S.phaseActive = true;
-    document.getElementById('phasePips').style.display = 'flex'; setPlayerPhase(0);
     serve(false); showBanner('PRACTICE');
   } else {
     S.mode = 'cube'; S.phaseActive = false;
-    document.getElementById('phasePips').style.display = 'none';
     serve(true); showBanner('CUBE');
   }
 }
@@ -705,7 +678,7 @@ function quitToMenu(){
 }
 /* test hook: only active with ?test in the URL; exposes internals to the soak harness */
 if (window.location && window.location.search && window.location.search.indexOf('test') >= 0){
-  window.__HP = { S, ball, padP, padA, serve, stepCube, predictIntercept, onDown, onMove, onUp, point, PHASES, setPlayerPhase, getGates: () => gates };
+  window.__HP = { S, ball, padP, padA, serve, stepCube, predictIntercept, onDown, onMove, onUp, point, PHASES, getGates: () => gates };
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && (S.mode === 'cube' || S.mode === 'practice')) togglePause();
